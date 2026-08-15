@@ -1,0 +1,56 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build executable with PyInstaller
+        run: |
+          pyinstaller --onefile --noconsole `
+            --name "UltimateFileSharing" `
+            --hidden-import=qrcode `
+            --hidden-import=PIL `
+            ultimate_file_sharing.py
+
+      - name: Upload EXE to GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: dist/UltimateFileSharing.exe
+          name: Ultimate File Sharing ${{ github.ref_name }}
+          body: |
+            Windows executable for Ultimate File Sharing.
+
+            ### What's included in this build
+            - QR code on desktop to connect your phone instantly
+            - Copy Link button for direct file URLs
+            - Drag & drop files to send (desktop)
+            - Auto-delete transferred files after 24h
+            - Polling bug fixed (only new messages render)
+
+            ### How to use
+            1. Run `UltimateFileSharing.exe` on your Windows PC.
+            2. Scan the QR code (or open the printed LAN URL) on your phone.
+            3. Send files/text between devices on the same Wi-Fi.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
