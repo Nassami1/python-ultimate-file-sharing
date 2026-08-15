@@ -2,21 +2,52 @@ from flask import Flask, request, render_template_string, jsonify, send_file, Re
 import socket
 import os
 import uuid
+import io
+import time
+import threading
 from datetime import datetime
-import base64
+from urllib.parse import quote
 import mimetypes
 
+try:
+    import qrcode
+    QR_AVAILABLE = True
+except ImportError:
+    QR_AVAILABLE = False
+
 app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = None  # No size limit
+app.config['MAX_CONTENT_LENGTH'] = None  # No size limit (local LAN tool)
 
 # Directories for storing files
 UPLOAD_DIR = "shared_files"
 if not os.path.exists(UPLOAD_DIR):
     os.makedirs(UPLOAD_DIR)
 
+# Auto-delete transferred files after this many seconds (default 24h).
+# Local transfer tool: avoids the shared_files folder filling up silently.
+FILE_TTL_SECONDS = 24 * 3600
+PORT = 5000
+
 # Store messages
 messages = []
 last_id = 0
+messages_lock = threading.Lock()
+
+
+def get_local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('8.8.8.8', 80))
+        ip = s.getsockname()[0]
+    except Exception:
+        ip = '127.0.0.1'
+    finally:
+        s.close()
+    return ip
+
+
+SERVER_IP = get_local_ip()
+
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -58,6 +89,32 @@ HTML_TEMPLATE = """
             margin: 5px 0 0;
             color: #666;
             font-size: 14px;
+        }
+        .qr-panel {
+            text-align: center;
+            padding: 12px;
+            margin-bottom: 15px;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            background: #f8f9fa;
+        }
+        .qr-title {
+            font-size: 13px;
+            color: #333;
+            margin-bottom: 8px;
+        }
+        .qr-img {
+            width: 160px;
+            height: 160px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            background: white;
+        }
+        .qr-url {
+            font-size: 11px;
+            color: #666;
+            margin-top: 6px;
+            word-break: break-all;
         }
         .messages {
             height: 450px;
@@ -317,6 +374,20 @@ HTML_TEMPLATE = """
             90% { opacity: 1; bottom: 30px; }
             100% { opacity: 0; bottom: 0; }
         }
+        #dropzone {
+            position: fixed;
+            inset: 0;
+            z-index: 2000;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0,123,255,0.15);
+            border: 4px dashed #007bff;
+            font-size: 22px;
+            color: #007bff;
+            font-weight: bold;
+            text-align: center;
+        }
         @media (max-width: 768px) {
             .message {
                 max-width: 95%;
@@ -329,6 +400,9 @@ HTML_TEMPLATE = """
                 padding: 10px 15px;
                 font-size: 14px;
             }
+            .qr-panel {
+                display: none;
+            }
         }
     </style>
 </head>
@@ -338,17 +412,23 @@ HTML_TEMPLATE = """
             <h3><i class="fas fa-exchange-alt"></i> Two-Way File Sharing</h3>
             <p>Send & receive text, images, and any file type</p>
         </div>
-        
+
+        <div class="qr-panel" id="qrPanel">
+            <div class="qr-title"><i class="fas fa-qrcode"></i> Scan to open on your phone</div>
+            <img src="/qr" alt="Connect QR" class="qr-img" onerror="this.parentElement.style.display='none'">
+            <div class="qr-url" id="qrUrl"></div>
+        </div>
+
         <div id="status" class="status status-connected">
             <i class="fas fa-circle" style="font-size: 10px; color: #28a745;"></i> Connected - Auto-refresh every 2 seconds
         </div>
-        
+
         <div class="messages" id="messages">
             <div class="message message-system">
                 <i class="fas fa-info-circle"></i> Welcome! You can send text or any file (images, documents, archives, etc.)
             </div>
         </div>
-        
+
         <div class="input-area">
             <textarea id="messageInput" placeholder="Type your message here..."></textarea>
             <div class="button-group">
@@ -370,19 +450,21 @@ HTML_TEMPLATE = """
         <img class="modal-content" id="modalImage">
     </div>
 
-    <div id="toast" class="toast">✅ Copied to clipboard!</div>
+    <div id="toast" class="toast">Copied!</div>
+
+    <div id="dropzone"><div><i class="fas fa-cloud-upload-alt"></i><br>Drop file to send</div></div>
 
     <input type="file" id="anyFileInput" onchange="previewAnyFile(event)">
 
     <script>
-        let lastMessageCount = 0;
+        let lastSeenId = -1;
         let pendingFile = null;
         let pendingFileName = null;
-        
+
         function selectAnyFile() {
             document.getElementById('anyFileInput').click();
         }
-        
+
         function previewAnyFile(event) {
             const file = event.target.files[0];
             if (file) {
@@ -390,8 +472,7 @@ HTML_TEMPLATE = """
                 pendingFileName = file.name;
                 const fileSize = (file.size / 1024 / 1024).toFixed(2);
                 const previewDiv = document.getElementById('filePreviewInfo');
-                
-                // Check if it's an image for preview
+
                 if (file.type.startsWith('image/')) {
                     const reader = new FileReader();
                     reader.onload = function(e) {
@@ -412,61 +493,65 @@ HTML_TEMPLATE = """
                 document.getElementById('filePreview').style.display = 'block';
             }
         }
-        
+
+        function uploadFile(file) {
+            if (!file) return;
+            showToast('Uploading file...');
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('sender_type', 'system');
+
+            fetch('/send_file', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    cancelAnyFile();
+                    fetchMessages();
+                    showToast('File sent!');
+                } else {
+                    showToast('Failed to send file');
+                }
+            })
+            .catch(err => showToast('Error: ' + err));
+        }
+
         function sendAnyFile() {
             if (pendingFile) {
-                showToast('Uploading file...');
-                const formData = new FormData();
-                formData.append('file', pendingFile);
-                formData.append('sender_type', 'system');
-                
-                fetch('/send_file', {
-                    method: 'POST',
-                    body: formData
-                })
-                .then(response => response.json())
-                .then(data => {
-                    if (data.success) {
-                        cancelAnyFile();
-                        fetchMessages();
-                        showToast('✅ File sent!');
-                    } else {
-                        showToast('❌ Failed to send file');
-                    }
-                })
-                .catch(err => showToast('Error: ' + err));
+                uploadFile(pendingFile);
             }
         }
-        
+
         function cancelAnyFile() {
             pendingFile = null;
             pendingFileName = null;
             document.getElementById('filePreview').style.display = 'none';
             document.getElementById('anyFileInput').value = '';
         }
-        
+
         function copyToClipboard(text) {
-            // Create a temporary textarea element
             const textarea = document.createElement('textarea');
             textarea.value = text;
             document.body.appendChild(textarea);
             textarea.select();
             textarea.setSelectionRange(0, 99999);
-            
+
             try {
                 document.execCommand('copy');
-                showToast('✅ Copied to clipboard!');
+                showToast('Copied to clipboard!');
             } catch (err) {
                 navigator.clipboard.writeText(text).then(() => {
-                    showToast('✅ Copied to clipboard!');
+                    showToast('Copied to clipboard!');
                 }).catch(() => {
-                    showToast('❌ Failed to copy');
+                    showToast('Failed to copy');
                 });
             }
-            
+
             document.body.removeChild(textarea);
         }
-        
+
         function showToast(message) {
             const toast = document.getElementById('toast');
             toast.textContent = message;
@@ -475,7 +560,7 @@ HTML_TEMPLATE = """
                 toast.className = 'toast';
             }, 2000);
         }
-        
+
         function formatFileSize(bytes) {
             if (bytes === 0) return '0 Bytes';
             const k = 1024;
@@ -483,7 +568,7 @@ HTML_TEMPLATE = """
             const i = Math.floor(Math.log(bytes) / Math.log(k));
             return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
         }
-        
+
         function getFileIcon(filename) {
             const ext = filename.split('.').pop().toLowerCase();
             const icons = {
@@ -505,97 +590,131 @@ HTML_TEMPLATE = """
             };
             return icons[ext] || 'fa-file';
         }
-        
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Render a single message and append it (no full re-render -> keeps scroll & modal).
+        function renderMessage(msg) {
+            const box = document.getElementById('messages');
+            const time = new Date(msg.timestamp).toLocaleTimeString();
+            const isMine = (msg.sender_type === 'system' && msg.sender === '{{ session_id }}');
+            const align = isMine ? 'sent' : 'received';
+            const senderName = isMine ? '<i class="fas fa-laptop"></i> You' : '<i class="fas fa-mobile-alt"></i> Mobile';
+
+            const div = document.createElement('div');
+            div.className = 'message ' + (align === 'sent' ? 'message-sent' : 'message-received');
+
+            const nameEl = document.createElement('div');
+            nameEl.className = 'device-name';
+            nameEl.innerHTML = senderName;
+            div.appendChild(nameEl);
+
+            if (msg.type === 'file') {
+                const isImage = /\\.(jpg|jpeg|png|gif|bmp|webp)$/i.test(msg.file_name);
+                const url = window.location.origin + msg.file_url;
+
+                if (isImage) {
+                    const img = document.createElement('img');
+                    img.src = url;
+                    img.className = 'message-image';
+                    img.onclick = () => showImage(url);
+                    div.appendChild(img);
+                } else {
+                    const info = document.createElement('div');
+                    info.className = 'file-info';
+                    const icon = document.createElement('i');
+                    icon.className = 'fas ' + getFileIcon(msg.file_name) + ' file-icon';
+                    const details = document.createElement('div');
+                    details.className = 'file-details';
+                    const fname = document.createElement('div');
+                    fname.className = 'file-name';
+                    fname.textContent = msg.file_name;
+                    const fsize = document.createElement('div');
+                    fsize.className = 'file-size';
+                    fsize.textContent = formatFileSize(msg.file_size);
+                    details.appendChild(fname);
+                    details.appendChild(fsize);
+                    const dl = document.createElement('a');
+                    dl.href = url;
+                    dl.className = 'download-btn';
+                    dl.download = msg.file_name;
+                    dl.innerHTML = '<i class="fas fa-download"></i> Download';
+                    info.appendChild(icon);
+                    info.appendChild(details);
+                    info.appendChild(dl);
+                    div.appendChild(info);
+                }
+
+                const fname2 = document.createElement('div');
+                fname2.className = 'file-name';
+                fname2.style.fontSize = '11px';
+                fname2.style.marginTop = '5px';
+                fname2.textContent = msg.file_name;
+                div.appendChild(fname2);
+
+                const copyLink = document.createElement('button');
+                copyLink.className = 'copy-btn';
+                copyLink.innerHTML = '<i class="fas fa-link"></i> Copy Link';
+                copyLink.onclick = () => copyToClipboard(url);
+                div.appendChild(copyLink);
+
+                const timeEl = document.createElement('div');
+                timeEl.className = 'message-time';
+                timeEl.textContent = time;
+                div.appendChild(timeEl);
+            } else {
+                const textEl = document.createElement('div');
+                textEl.style.wordWrap = 'break-word';
+                textEl.textContent = msg.text;
+                div.appendChild(textEl);
+
+                const timeEl = document.createElement('div');
+                timeEl.className = 'message-time';
+                timeEl.textContent = time;
+                div.appendChild(timeEl);
+
+                if (!isMine) {
+                    const copyBtn = document.createElement('button');
+                    copyBtn.className = 'copy-btn';
+                    copyBtn.innerHTML = '<i class="fas fa-copy"></i> Copy Text';
+                    copyBtn.onclick = () => copyToClipboard(msg.text);
+                    div.appendChild(copyBtn);
+                }
+            }
+
+            box.appendChild(div);
+        }
+
         function fetchMessages() {
-            fetch('/get_messages')
+            fetch('/get_messages?after=' + lastSeenId)
                 .then(response => response.json())
                 .then(data => {
-                    if (JSON.stringify(data.messages) !== JSON.stringify(lastMessageCount)) {
-                        updateMessages(data.messages);
-                        lastMessageCount = data.messages;
-                    }
+                    const list = data.messages || [];
+                    if (list.length === 0) return;
+                    const box = document.getElementById('messages');
+                    const atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+                    list.forEach(msg => {
+                        renderMessage(msg);
+                        if (msg.id > lastSeenId) lastSeenId = msg.id;
+                    });
+                    if (atBottom) box.scrollTop = box.scrollHeight;
                 })
                 .catch(err => console.log('Error fetching:', err));
         }
-        
-        function updateMessages(messagesList) {
-            const messagesDiv = document.getElementById('messages');
-            messagesDiv.innerHTML = '';
-            
-            messagesList.forEach(msg => {
-                const messageDiv = document.createElement('div');
-                const time = new Date(msg.timestamp).toLocaleTimeString();
-                const isSystemSender = (msg.sender_type === 'system' && msg.sender === '{{ session_id }}');
-                const alignment = isSystemSender ? 'sent' : 'received';
-                const senderName = isSystemSender ? '<i class="fas fa-laptop"></i> You (System)' : '<i class="fas fa-mobile-alt"></i> Mobile';
-                
-                if (msg.type === 'file') {
-                    messageDiv.className = alignment === 'sent' ? 'message message-sent' : 'message message-received';
-                    
-                    const fileIcon = getFileIcon(msg.file_name);
-                    const isImage = msg.file_name.match(/\\.(jpg|jpeg|png|gif|bmp|webp)$/i);
-                    
-                    if (isImage) {
-                        // Display image directly
-                        const imageUrl = window.location.origin + msg.file_url;
-                        messageDiv.innerHTML = `
-                            <div class="device-name">${senderName} <i class="fas fa-image"></i></div>
-                            <img src="${imageUrl}" class="message-image" onclick="showImage('${imageUrl}')">
-                            <div class="file-name" style="font-size: 11px; margin-top: 5px;">${escapeHtml(msg.file_name)}</div>
-                            <div class="message-time">${time}</div>
-                            <a href="${imageUrl}" download="${escapeHtml(msg.file_name)}" class="download-btn" style="margin-top: 5px;">
-                                <i class="fas fa-download"></i> Download Image
-                            </a>
-                        `;
-                    } else {
-                        // Display as file
-                        const downloadUrl = window.location.origin + msg.file_url;
-                        messageDiv.innerHTML = `
-                            <div class="device-name">${senderName}</div>
-                            <div class="file-info">
-                                <i class="fas ${fileIcon} file-icon"></i>
-                                <div class="file-details">
-                                    <div class="file-name">${escapeHtml(msg.file_name)}</div>
-                                    <div class="file-size">${formatFileSize(msg.file_size)}</div>
-                                </div>
-                                <a href="${downloadUrl}" download="${escapeHtml(msg.file_name)}" class="download-btn">
-                                    <i class="fas fa-download"></i> Download
-                                </a>
-                            </div>
-                            <div class="message-time">${time}</div>
-                        `;
-                    }
-                } 
-                else {
-                    // Text message
-                    messageDiv.className = alignment === 'sent' ? 'message message-sent' : 'message message-received';
-                    
-                    const textContent = escapeHtml(msg.text);
-                    const copyButton = !isSystemSender ? `<div><button class="copy-btn" onclick="copyToClipboard(\`${msg.text.replace(/`/g, '\\\\`').replace(/\\$/g, '\\\\$')}\`)"><i class="fas fa-copy"></i> Copy Text</button></div>` : '';
-                    
-                    messageDiv.innerHTML = `
-                        <div class="device-name">${senderName}</div>
-                        <div style="word-wrap: break-word;">${textContent}</div>
-                        <div class="message-time">${time}</div>
-                        ${copyButton}
-                    `;
-                }
-                
-                messagesDiv.appendChild(messageDiv);
-            });
-            
-            messagesDiv.scrollTop = messagesDiv.scrollHeight;
-        }
-        
+
         function sendMessage() {
             const input = document.getElementById('messageInput');
             const text = input.value.trim();
-            
+
             if (text === '') {
                 showToast('Please enter a message');
                 return;
             }
-            
+
             fetch('/send_message', {
                 method: 'POST',
                 headers: {
@@ -611,44 +730,56 @@ HTML_TEMPLATE = """
                 if (data.success) {
                     input.value = '';
                     fetchMessages();
-                    showToast('✅ Message sent!');
+                    showToast('Message sent!');
                 } else {
-                    showToast('❌ Failed to send message');
+                    showToast('Failed to send message');
                 }
             })
             .catch(err => showToast('Error: ' + err));
         }
-        
+
         function showImage(url) {
             const modal = document.getElementById('imageModal');
             const modalImg = document.getElementById('modalImage');
             modal.style.display = "block";
             modalImg.src = url;
         }
-        
+
         function closeModal() {
             document.getElementById('imageModal').style.display = "none";
         }
-        
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-        
-        // Auto-refresh
+
+        // Drag & drop (desktop) -> send dropped file
+        const dropzone = document.getElementById('dropzone');
+        ['dragenter', 'dragover'].forEach(ev => window.addEventListener(ev, e => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf('Files') !== -1) {
+                e.preventDefault();
+                dropzone.style.display = 'flex';
+            }
+        }));
+        window.addEventListener('dragleave', e => {
+            if (e.clientX === 0 && e.clientY === 0) dropzone.style.display = 'none';
+        });
+        window.addEventListener('drop', e => {
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+                e.preventDefault();
+                dropzone.style.display = 'none';
+                uploadFile(e.dataTransfer.files[0]);
+            }
+        });
+
+        // Auto-refresh + QR url
+        document.getElementById('qrUrl').textContent = window.location.origin + '/';
         fetchMessages();
         setInterval(fetchMessages, 2000);
-        
-        // Enter key to send
+
         document.getElementById('messageInput').addEventListener('keypress', function(e) {
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 sendMessage();
             }
         });
-        
-        // Close modal with ESC
+
         document.addEventListener('keydown', function(e) {
             if (e.key === 'Escape') {
                 closeModal();
@@ -659,148 +790,198 @@ HTML_TEMPLATE = """
 </html>
 """
 
+
 @app.route('/')
 def index():
-    import uuid
     session_id = request.cookies.get('session_id')
     if not session_id:
         session_id = str(uuid.uuid4())
-    
+
     response = app.make_response(render_template_string(HTML_TEMPLATE, session_id=session_id))
     response.set_cookie('session_id', session_id)
     return response
 
+
+@app.route('/qr')
+def qr():
+    if not QR_AVAILABLE:
+        return jsonify({'error': 'QR library not installed'}), 404
+    data = "http://%s:%d/" % (SERVER_IP, PORT)
+    img = qrcode.make(data)
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    buf.seek(0)
+    return Response(buf.getvalue(), mimetype='image/png')
+
+
 @app.route('/send_message', methods=['POST'])
 def send_message():
-    global messages, last_id
+    global last_id
     data = request.json
     session_id = request.cookies.get('session_id', 'unknown')
-    
-    message = {
-        'id': last_id,
-        'type': 'text',
-        'text': data['text'],
-        'sender': session_id,
-        'sender_type': data['sender_type'],
-        'timestamp': datetime.now().isoformat()
-    }
-    
-    messages.append(message)
-    last_id += 1
-    
-    if len(messages) > 200:
-        messages = messages[-200:]
-    
+
+    with messages_lock:
+        message = {
+            'id': last_id,
+            'type': 'text',
+            'text': data['text'],
+            'sender': session_id,
+            'sender_type': data['sender_type'],
+            'timestamp': datetime.now().isoformat()
+        }
+        messages.append(message)
+        last_id += 1
+        if len(messages) > 200:
+            messages[:] = messages[-200:]
+
     return jsonify({'success': True, 'id': last_id - 1})
+
 
 @app.route('/send_file', methods=['POST'])
 def send_file():
-    global messages, last_id
+    global last_id
     session_id = request.cookies.get('session_id', 'unknown')
     sender_type = request.form.get('sender_type', 'system')
-    
+
     if 'file' not in request.files:
         return jsonify({'success': False, 'error': 'No file provided'})
-    
+
     file = request.files['file']
     if file.filename == '':
         return jsonify({'success': False, 'error': 'No file selected'})
-    
-    # Generate unique filename
+
     original_filename = file.filename
     file_ext = os.path.splitext(original_filename)[1]
-    safe_filename = f"file_{uuid.uuid4().hex[:8]}_{datetime.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
+    safe_filename = "file_%s_%s%s" % (uuid.uuid4().hex[:8], datetime.now().strftime('%Y%m%d_%H%M%S'), file_ext)
     file_path = os.path.join(UPLOAD_DIR, safe_filename)
-    
-    # Save file
+
     file.save(file_path)
     file_size = os.path.getsize(file_path)
-    
-    message = {
-        'id': last_id,
-        'type': 'file',
-        'file_name': original_filename,
-        'file_size': file_size,
-        'file_url': f'/get_file/{safe_filename}',
-        'sender': session_id,
-        'sender_type': sender_type,
-        'timestamp': datetime.now().isoformat()
-    }
-    
-    messages.append(message)
-    last_id += 1
-    
-    if len(messages) > 200:
-        messages = messages[-200:]
-    
+
+    with messages_lock:
+        message = {
+            'id': last_id,
+            'type': 'file',
+            'file_name': original_filename,
+            'file_size': file_size,
+            'file_url': '/get_file/%s' % safe_filename,
+            'sender': session_id,
+            'sender_type': sender_type,
+            'timestamp': datetime.now().isoformat()
+        }
+        messages.append(message)
+        last_id += 1
+        if len(messages) > 200:
+            messages[:] = messages[-200:]
+
     return jsonify({'success': True, 'id': last_id - 1, 'file_name': original_filename})
+
 
 @app.route('/get_file/<filename>')
 def get_file(filename):
     file_path = os.path.join(UPLOAD_DIR, filename)
-    
+
     if not os.path.exists(file_path):
         return jsonify({'error': 'File not found'}), 404
-    
-    # Find original filename from messages
+
     original_filename = filename
-    for msg in messages:
-        if msg.get('type') == 'file' and msg.get('file_url', '').endswith(filename):
-            original_filename = msg.get('file_name')
-            break
-    
-    # Get file extension and set proper headers for mobile
-    file_ext = os.path.splitext(original_filename)[1].lower()
-    
-    # Create response with forced download headers for mobile
+    with messages_lock:
+        for msg in messages:
+            if msg.get('type') == 'file' and msg.get('file_url', '').endswith(filename):
+                original_filename = msg.get('file_name')
+                break
+
     with open(file_path, 'rb') as f:
         file_data = f.read()
-    
+
     response = Response(file_data)
     response.headers['Content-Type'] = 'application/octet-stream'
-    response.headers['Content-Disposition'] = f'attachment; filename="{original_filename}"'
+    ascii_name = original_filename.encode('ascii', 'ignore').decode() or 'file'
+    response.headers['Content-Disposition'] = \
+        "attachment; filename=\"%s\"; filename*=UTF-8''%s" % (ascii_name, quote(original_filename))
     response.headers['Content-Length'] = len(file_data)
     response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     response.headers['Pragma'] = 'no-cache'
     response.headers['Expires'] = '0'
-    
+
     return response
+
 
 @app.route('/get_messages')
 def get_messages():
-    return jsonify({'messages': messages})
-
-def get_local_ip():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(('8.8.8.8', 80))
-        ip = s.getsockname()[0]
-    except:
-        ip = '127.0.0.1'
-    finally:
-        s.close()
-    return ip
+        after = int(request.args.get('after', -1))
+    except ValueError:
+        after = -1
+
+    with messages_lock:
+        purge_expired_locked()
+        result = [m for m in messages if m['id'] > after]
+
+    return jsonify({'messages': result})
+
+
+def purge_expired_locked():
+    """Caller must hold messages_lock. Removes file messages older than TTL and deletes their files."""
+    now = datetime.now()
+    to_remove = []
+    for m in messages:
+        if m.get('type') == 'file':
+            try:
+                ts = datetime.fromisoformat(m['timestamp'])
+            except Exception:
+                continue
+            if (now - ts).total_seconds() > FILE_TTL_SECONDS:
+                to_remove.append(m)
+
+    if not to_remove:
+        return
+
+    for m in to_remove:
+        fname = m.get('file_url', '').rsplit('/', 1)[-1]
+        fpath = os.path.join(UPLOAD_DIR, fname)
+        try:
+            os.remove(fpath)
+        except OSError:
+            pass
+
+    messages[:] = [m for m in messages if m not in to_remove]
+
+
+def cleanup_loop():
+    while True:
+        time.sleep(60)
+        try:
+            with messages_lock:
+                purge_expired_locked()
+        except Exception:
+            pass
+
 
 if __name__ == '__main__':
-    ip = get_local_ip()
-    port = 5000
-    
-    print("\n" + "="*70)
-    print("🚀 TWO-WAY FILE SHARING - MOBILE OPTIMIZED")
-    print("="*70)
-    print(f"\n📱 Mobile access URL:")
-    print(f"   http://{ip}:{port}")
-    print(f"\n💻 Computer access URL:")
-    print(f"   http://localhost:{port}")
-    print("\n" + "="*70)
-    print("✨ FEATURES:")
-    print("   • Send any file type (images, documents, zip, etc.)")
-    print("   • Images displayed directly in chat")
-    print("   • Copy button for text messages")
-    print("   • No file size limit")
-    print("   • Optimized for mobile download")
-    print("   • English interface")
-    print("\n⛔ Stop server: Ctrl+C")
-    print("="*70 + "\n")
-    
-    app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
+    import threading as _t
+    _t.Thread(target=cleanup_loop, daemon=True).start()
+
+    ip = SERVER_IP
+    port = PORT
+
+    print("\n" + "=" * 70)
+    print("TWO-WAY FILE SHARING - MOBILE OPTIMIZED")
+    print("=" * 70)
+    print("\nMobile access URL:")
+    print("   http://%s:%d" % (ip, port))
+    print("\nComputer access URL:")
+    print("   http://localhost:%d" % port)
+    print("\n" + "=" * 70)
+    print("FEATURES:")
+    print("   - Send any file type (images, documents, zip, etc.)")
+    print("   - Images displayed directly in chat")
+    print("   - Copy button for text + Copy Link for files")
+    print("   - QR code on desktop to connect your phone instantly")
+    print("   - Drag & drop files to send (desktop)")
+    print("   - Auto-delete transferred files after 24h")
+    print("   - No file size limit")
+    print("\nStop server: Ctrl+C")
+    print("=" * 70 + "\n")
+
+    app.run(host='0.0.0.0', port=port, debug=False, threaded=True)
