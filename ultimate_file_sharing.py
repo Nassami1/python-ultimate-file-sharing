@@ -404,9 +404,40 @@ HTML_TEMPLATE = """
                 display: none;
             }
         }
+        /* ===== DIM THEME (default) ===== */
+        body.dim { background: #1b1d21; color: #d8dadf; }
+        body.dim .container { background: #24262b; box-shadow: 0 2px 20px rgba(0,0,0,0.55); }
+        body.dim .header { border-bottom-color: #3a3d44; }
+        body.dim .header h3 { color: #e6e8ec; }
+        body.dim .header p { color: #9aa0a8; }
+        body.dim .qr-panel { border-color: #3a3d44; background: #2a2d33; color: #cdd1d8; }
+        body.dim .qr-title { color: #cdd1d8; }
+        body.dim .qr-img { border-color: #3a3d44; background: #fff; }
+        body.dim .qr-url { color: #9aa0a8; }
+        body.dim .messages { border-color: #3a3d44; background: #1e2024; }
+        body.dim .message-sent { background: #1f6feb; color: #fff; }
+        body.dim .message-received { background: #2f333a; color: #d8dadf; }
+        body.dim .message-system { background: #3a3320; color: #e3c46a; }
+        body.dim .message-received .copy-btn { background: rgba(255,255,255,0.1); color: #cdd1d8; }
+        body.dim .message-received .copy-btn:hover { background: rgba(255,255,255,0.2); }
+        body.dim .message-sent .copy-btn { background: rgba(255,255,255,0.2); color: #fff; }
+        body.dim .message-sent .copy-btn:hover { background: rgba(255,255,255,0.3); }
+        body.dim .message-received .download-btn { color: #6ea8fe; background: rgba(110,168,254,0.12); }
+        body.dim .message-sent .download-btn { color: #fff; background: rgba(255,255,255,0.2); }
+        body.dim .download-btn:hover { background: rgba(255,255,255,0.25); }
+        body.dim textarea { border-color: #3a3d44; background: #1e2024; color: #d8dadf; }
+        body.dim button { background: #1f6feb; }
+        body.dim button:hover { background: #1858c4; }
+        body.dim .file-btn { background: #238636; }
+        body.dim .file-btn:hover { background: #1c6e2c; }
+        body.dim .status-connected { background: #1b3320; color: #7ee787; border-color: #2d5a38; }
+        body.dim .preview-container { background: #2a2d33; color: #d8dadf; }
+        body.dim .close { color: #f1f1f1; }
+        body.dim #dropzone { background: rgba(31,111,235,0.18); border-color: #1f6feb; color: #6ea8fe; }
     </style>
 </head>
-<body>
+<body class="dim">
+    <button id="themeToggle" onclick="toggleTheme()" title="Toggle theme" style="position:fixed;top:15px;right:15px;z-index:3000;width:auto;flex:none;padding:8px 12px;background:#333;color:#fff;border-radius:8px;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,0.3);">🌙 Dim</button>
     <div class="container">
         <div class="header">
             <h3><i class="fas fa-exchange-alt"></i> Two-Way File Sharing</h3>
@@ -785,6 +816,29 @@ HTML_TEMPLATE = """
                 closeModal();
             }
         });
+
+        // Theme toggle (default = dim, persisted in localStorage)
+        function toggleTheme() {
+            const body = document.body;
+            if (body.classList.contains('dim')) {
+                body.classList.remove('dim');
+                localStorage.setItem('ufs-theme', 'light');
+            } else {
+                body.classList.add('dim');
+                localStorage.setItem('ufs-theme', 'dim');
+            }
+            updateThemeBtn();
+        }
+        function updateThemeBtn() {
+            const btn = document.getElementById('themeToggle');
+            if (!btn) return;
+            btn.innerHTML = document.body.classList.contains('dim') ? '☀️ Light' : '🌙 Dim';
+        }
+        (function applySavedTheme() {
+            const saved = localStorage.getItem('ufs-theme');
+            if (saved === 'light') document.body.classList.remove('dim');
+            updateThemeBtn();
+        })();
     </script>
 </body>
 </html>

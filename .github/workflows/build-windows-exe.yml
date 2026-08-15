@@ -42,6 +42,7 @@ jobs:
             Windows executable for Ultimate File Sharing.
 
             ### What's included in this build
+            - Dim theme set as default, with a Light/Dark toggle button (persists in localStorage)
             - QR code on desktop to connect your phone instantly
             - Copy Link button for direct file URLs
             - Drag & drop files to send (desktop)
