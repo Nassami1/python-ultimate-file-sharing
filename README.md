@@ -50,6 +50,21 @@ python ultimate_file_sharing.py
 
 > ⚠️ **Note:** Make sure your computer and mobile are connected to the same Wi-Fi network.
 
+## Windows Desktop (EXE) — No Python Needed
+
+Prefer a ready-to-run desktop app on Windows? Grab the standalone executable — no Python install required.
+
+- **Download:** [Ultimate File Sharing v1.2.0 (Windows EXE)](https://github.com/Mar-mir/python-ultimate-file-sharing/releases/tag/v1.2.0)
+- All releases: <https://github.com/Mar-mir/python-ultimate-file-sharing/releases>
+
+### How to use the EXE
+1. Download and run `UltimateFileSharing.exe` on your Windows PC (no install, no terminal).
+2. A browser window opens to the app — the QR code is shown on the desktop page.
+3. On your phone: scan the QR code or open the printed LAN URL (`http://[YOUR_COMPUTER_IP]:5000`).
+4. Send files/text between devices on the same Wi-Fi — drag & drop works on desktop.
+
+> The app ships with a **Dim theme by default** (auto-applied on first launch). Use the 🌙/☀️ button (top-right) to switch to Light; your choice is remembered.
+
 ## Quick Install (One Command)
 
 ```bash
