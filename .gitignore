@@ -1,25 +1,11 @@
-# Python
 __pycache__/
-*.py[cod]
-*.so
-.Python
-
-# Flask
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+*.spec
+.env
+*.db
 shared_files/*
 !shared_files/.gitkeep
-
-# Environment
-.env
-venv/
-env/
-
-# IDE
-.vscode/
-.idea/
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Logs
-*.log
