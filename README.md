@@ -46,13 +46,6 @@ The generated application is:
 dist\TwoWay-Share.exe
 ```
 
-## GitHub Actions build
-
-The workflow at `.github/workflows/build-windows.yml` builds the executable on `windows-latest`.
-
-- Push to `main` or use **Actions → Build Windows executable → Run workflow** to create a downloadable artifact.
-- Create a GitHub release to attach `TwoWay-Share.exe` directly to that release.
-
 ## Security note
 
 TwoWay Share is intended for trusted local networks. Do not expose its port to the public internet, and do not share the QR code with untrusted users.
