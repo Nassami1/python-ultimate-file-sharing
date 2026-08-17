@@ -2,6 +2,9 @@
 
 TwoWay Share is a local file and text sharing application for a Windows computer and mobile devices on the same Wi-Fi network. Start the desktop application, scan the QR code with a phone, and exchange files or messages through the browser interface.
 
+<img width="1029" height="853" alt="image" src="https://github.com/user-attachments/assets/b71e54a5-bda4-4ef1-90fc-cd40699d0bfe" />
+
+
 ## Features
 
 - Windows desktop executable that opens the local sharing page automatically
@@ -14,7 +17,7 @@ TwoWay Share is a local file and text sharing application for a Windows computer
 
 ## Download and run on Windows
 
-1. Download `TwoWay-Share.exe` from the GitHub **Releases** page or the workflow artifact.
+1. Download `TwoWay-Share.exe` from the GitHub **[Releases](https://github.com/Nassami1/twoway-share/releases)** page or the workflow artifact.
 2. Run the file. Windows may show a SmartScreen warning for an unsigned application; choose **More info** and then **Run anyway** only if you downloaded it from the trusted project release.
 3. The application opens `http://localhost:5000` in the default browser.
 4. Connect the phone and computer to the same Wi-Fi, then scan the QR code on the desktop page.
