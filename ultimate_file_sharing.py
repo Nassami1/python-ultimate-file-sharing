@@ -2,6 +2,7 @@ from flask import Flask, request, render_template_string, jsonify, Response
 import socket
 import os
 import uuid
+from urllib.parse import quote
 from datetime import datetime
 from io import BytesIO
 from threading import Lock
@@ -191,7 +192,7 @@ def send_file():
 
 @app.route('/get_file/<filename>')
 def get_file(filename):
-    file_path = os.path.join(UPLOAD_DIR, filename)
+    file_path = Path(UPLOAD_DIR) / Path(filename).name
     
     if not os.path.exists(file_path):
         return jsonify({'error': 'File not found'}), 404
@@ -203,17 +204,16 @@ def get_file(filename):
             original_filename = msg.get('file_name')
             break
     
-    # Get file extension and set proper headers for mobile
-    file_ext = os.path.splitext(original_filename)[1].lower()
-    
-    # Create response with forced download headers for mobile
-    with open(file_path, 'rb') as f:
-        file_data = f.read()
-    
-    response = Response(file_data)
-    response.headers['Content-Type'] = 'application/octet-stream'
-    response.headers['Content-Disposition'] = f'attachment; filename="{original_filename}"'
-    response.headers['Content-Length'] = len(file_data)
+    with open(file_path, 'rb') as file_handle:
+        response = Response(file_handle.read(), mimetype='application/octet-stream')
+
+    # filename* is the UTF-8 standard understood by current mobile browsers;
+    # filename is an ASCII fallback for older browsers.
+    ascii_filename = original_filename.encode('ascii', 'replace').decode('ascii')
+    response.headers['Content-Disposition'] = (
+        f"attachment; filename=\"{ascii_filename}\"; "
+        f"filename*=UTF-8''{quote(original_filename)}"
+    )
     response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     response.headers['Pragma'] = 'no-cache'
     response.headers['Expires'] = '0'
